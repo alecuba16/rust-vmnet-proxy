@@ -114,6 +114,9 @@ pub struct NetState<'a> {
     /// maps it to us), and smoltcp drops unicast to addresses it does not own
     /// while Discovering, wedging DHCP until the router's ARP entry ages out.
     pub seeded_addr: Option<Ipv4Address>,
+    /// Where the last lease persists. None = in-memory only (test loops
+    /// must not write user state).
+    pub lease_path: Option<std::path::PathBuf>,
     pub cmd_rx: std::sync::mpsc::Receiver<NetCmd>,
     pub online: bool,
     /// Cap for the poll_delay() timeout. None = uncapped (battery mode).

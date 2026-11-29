@@ -1,4 +1,5 @@
 use std::fs;
+use std::path::Path;
 use std::str::FromStr;
 
 use smoltcp::socket::dhcpv4;
@@ -8,9 +9,11 @@ use crate::netloop::state::NetState;
 
 /// Load the last leased IPv4 written by a previous run. One line, dotted
 /// quad. Unicast OFFERs to this address must be receivable while the iface
-/// still holds no lease, hence the seed.
-pub fn load_persisted() -> Option<Ipv4Address> {
-    let text = fs::read_to_string(crate::service::lease_file()).ok()?;
+/// still holds no lease, hence the seed. None in tests: e2e harnesses run
+/// the production loop and must not touch user state.
+pub fn load_persisted(lease_path: Option<&Path>) -> Option<Ipv4Address> {
+    let path = lease_path?;
+    let text = fs::read_to_string(path).ok()?;
     let ip = Ipv4Address::from_str(text.trim()).ok()?;
     if ip.is_unspecified() || ip.is_broadcast() || ip.is_multicast() {
         return None;
@@ -18,12 +21,14 @@ pub fn load_persisted() -> Option<Ipv4Address> {
     Some(ip)
 }
 
-fn persist(ip: Ipv4Address) {
-    let path = crate::service::lease_file();
+fn persist(lease_path: Option<&Path>, ip: Ipv4Address) {
+    let Some(path) = lease_path else {
+        return;
+    };
     if let Some(dir) = path.parent() {
         let _ = fs::create_dir_all(dir);
     }
-    let _ = fs::write(&path, format!("{ip}\n"));
+    let _ = fs::write(path, format!("{ip}\n"));
 }
 
 /// Rebuild the iface address list around the current lease or seed. The
@@ -66,7 +71,7 @@ pub fn service(state: &mut NetState) {
                 log::info!("ONLINE ip={cidr}");
                 state.online = true;
             }
-            persist(ip);
+            persist(state.lease_path.as_deref(), ip);
             state.seeded_addr = Some(ip);
             install_addrs(state, Some(cidr));
             if let Some(router) = router {
@@ -130,50 +135,39 @@ mod tests {
     use super::*;
     use crate::netloop::testsupport::test_state;
 
-    /// HOME-backed helpers (lease file path) are process-global; serialize
-    /// every test that touches them and restore HOME on the way out.
-    static HOME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    struct HomeGuard(std::path::PathBuf);
-
-    impl HomeGuard {
-        fn new(tag: &str) -> Self {
-            let home = std::env::temp_dir().join(format!(
-                "rust-vmnet-proxy-dhcp-test-{tag}-{}",
-                std::process::id()
-            ));
-            std::fs::create_dir_all(&home).unwrap();
-            let prev = std::env::var("HOME").unwrap_or_default();
-            std::env::set_var("HOME", &home);
-            Self(std::path::PathBuf::from(prev))
-        }
-    }
-
-    impl Drop for HomeGuard {
-        fn drop(&mut self) {
-            std::env::set_var("HOME", &self.0);
-        }
-    }
-
     #[test]
     fn persisted_roundtrip_and_rejects_garbage() {
-        let _g = HOME_LOCK.lock().unwrap();
-        let _h = HomeGuard::new("roundtrip");
-        assert!(load_persisted().is_none());
+        let dir =
+            std::env::temp_dir().join(format!("rust-vmnet-proxy-dhcp-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let lease = dir.join("last-lease");
+        let path = Some(lease.as_path());
 
-        persist(Ipv4Address::new(192, 168, 1, 4));
-        assert_eq!(load_persisted(), Some(Ipv4Address::new(192, 168, 1, 4)));
+        assert!(load_persisted(path).is_none());
+
+        persist(path, Ipv4Address::new(192, 168, 1, 4));
+        assert_eq!(load_persisted(path), Some(Ipv4Address::new(192, 168, 1, 4)));
 
         // partial line, malformed text, and non-unicast values must all
         // fall back to None so a corrupt file never wedges the seed
-        std::fs::write(crate::service::lease_file(), "192.168.1").unwrap();
-        assert!(load_persisted().is_none());
-        std::fs::write(crate::service::lease_file(), "not-an-ip").unwrap();
-        assert!(load_persisted().is_none());
-        std::fs::write(crate::service::lease_file(), "255.255.255.255").unwrap();
-        assert!(load_persisted().is_none());
-        std::fs::write(crate::service::lease_file(), "0.0.0.0").unwrap();
-        assert!(load_persisted().is_none());
+        std::fs::write(&lease, "192.168.1").unwrap();
+        assert!(load_persisted(path).is_none());
+        std::fs::write(&lease, "not-an-ip").unwrap();
+        assert!(load_persisted(path).is_none());
+        std::fs::write(&lease, "255.255.255.255").unwrap();
+        assert!(load_persisted(path).is_none());
+        std::fs::write(&lease, "0.0.0.0").unwrap();
+        assert!(load_persisted(path).is_none());
+    }
+
+    #[test]
+    fn persist_none_is_in_memory_only() {
+        let mut state = test_state(false);
+        state.lease_path = None;
+        let ip = Ipv4Address::new(192, 0, 2, 200);
+        persist(state.lease_path.as_deref(), ip);
+        // No crash, and with no path nothing to load: seeded in memory only.
+        assert_eq!(load_persisted(None), None);
     }
 
     #[test]
@@ -216,9 +210,13 @@ mod tests {
 
     #[test]
     fn service_configured_sets_online_writes_file_and_seeds() {
-        let _g = HOME_LOCK.lock().unwrap();
-        let _h = HomeGuard::new("configured");
+        let dir =
+            std::env::temp_dir().join(format!("rust-vmnet-proxy-dhcp-cfg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let lease = dir.join("last-lease");
+
         let mut state = test_state(false);
+        state.lease_path = Some(lease.clone());
 
         // The Configured arm's observable effects exercised by hand (the
         // smoltcp handshake needs a live peer): lease persistence, the seed
@@ -227,8 +225,8 @@ mod tests {
         let cidr = Ipv4Cidr::new(ip, 24);
         state.seeded_addr = Some(ip);
         install_addrs(&mut state, Some(cidr));
-        persist(ip);
-        assert_eq!(load_persisted(), Some(ip));
+        persist(state.lease_path.as_deref(), ip);
+        assert_eq!(load_persisted(state.lease_path.as_deref()), Some(ip));
         assert!(state.iface.ip_addrs().contains(&IpCidr::Ipv4(cidr)));
     }
 }

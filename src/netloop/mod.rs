@@ -263,6 +263,7 @@ fn spawn_inner(
                     api: loop_api,
                     watchdog,
                     liveness: loop_liveness,
+                    lease_path: Some(crate::service::lease_file()),
                 },
             )
         })
@@ -288,6 +289,9 @@ struct LoopCfg {
     api: NetApi,
     watchdog: WatchdogThresholds,
     liveness: Arc<Liveness>,
+    /// None disables lease persistence (test loops must not write user
+    /// state); production passes the service lease file path.
+    lease_path: Option<std::path::PathBuf>,
 }
 
 fn run(mut dev: VmnetDevice, fds: LoopFds, cmd_rx: Receiver<NetCmd>, cfg: LoopCfg) {
@@ -297,6 +301,7 @@ fn run(mut dev: VmnetDevice, fds: LoopFds, cmd_rx: Receiver<NetCmd>, cfg: LoopCf
         api,
         watchdog,
         liveness,
+        lease_path,
     } = cfg;
     let mac = dev.mac();
     let if_cfg = IfaceConfig::new(HardwareAddress::Ethernet(EthernetAddress(mac)));
@@ -308,7 +313,7 @@ fn run(mut dev: VmnetDevice, fds: LoopFds, cmd_rx: Receiver<NetCmd>, cfg: LoopCf
     // router's ARP entry ages out. Correctness: a leased IP is ours to claim
     // until the server says otherwise; a wrong or moved seed just makes the
     // iface accept one extra unicast stream until ACK rewrites the list.
-    let seeded_addr = dhcp::load_persisted();
+    let seeded_addr = dhcp::load_persisted(lease_path.as_deref());
     iface.update_ip_addrs(|addrs| {
         let _ = addrs.push(IpCidr::new(IpAddress::Ipv4(Ipv4Address::UNSPECIFIED), 0));
         if let Some(ip) = seeded_addr {
@@ -330,6 +335,7 @@ fn run(mut dev: VmnetDevice, fds: LoopFds, cmd_rx: Receiver<NetCmd>, cfg: LoopCf
         dns_handle: None,
         dns_servers: Vec::new(),
         seeded_addr,
+        lease_path,
         cmd_rx,
         online: false,
         poll_max: tuning.poll_max,
