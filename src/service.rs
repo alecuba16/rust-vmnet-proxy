@@ -23,6 +23,10 @@ pub fn log_dir() -> PathBuf {
     home().join("Library/Logs/rust-vmnet-proxy")
 }
 
+pub fn lease_file() -> PathBuf {
+    home().join(".local/state/rust-vmnet-proxy/last-lease")
+}
+
 /// Whether the rust-vmnet-proxy brew formula is installed. With brew, service
 /// verbs delegate to `brew services` (brew owns its own plist/label);
 /// without it, the private LaunchAgent layout below is used.

@@ -108,6 +108,12 @@ pub struct NetState<'a> {
     pub next_dns_id: u64,
     pub dns_handle: Option<SocketHandle>,
     pub dns_servers: Vec<Ipv4Address>,
+    /// Last leased IPv4, persisted across restarts so a fresh boot can seed it
+    /// as a provisional address while DHCP rediscovers. Routers often unicast
+    /// the OFFER/ACK to the previously leased address (their ARP cache still
+    /// maps it to us), and smoltcp drops unicast to addresses it does not own
+    /// while Discovering, wedging DHCP until the router's ARP entry ages out.
+    pub seeded_addr: Option<Ipv4Address>,
     pub cmd_rx: std::sync::mpsc::Receiver<NetCmd>,
     pub online: bool,
     /// Cap for the poll_delay() timeout. None = uncapped (battery mode).
