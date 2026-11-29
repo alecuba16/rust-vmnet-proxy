@@ -102,6 +102,16 @@ impl NetApi {
         self.send(NetCmd::Resolve { name, resp });
     }
 
+    /// Nudge the poll park so the loop rechecks RUNNING. The pipe buffers
+    /// the byte when no poll is waiting. Used at shutdown so the netloop's
+    /// exit line lands before the process goes away.
+    pub fn wake(&self) {
+        let byte = [1u8];
+        unsafe {
+            let _ = libc::write(self.wake_w, byte.as_ptr() as *const libc::c_void, 1);
+        }
+    }
+
     /// Handle given to a relay forward thread for one LAN connection.
     /// Same wake discipline as SOCKS client handles.
     pub fn relay_handle(&self, conn_id: u64) -> crate::cmds::ConnHandle {
@@ -368,6 +378,9 @@ fn run(mut dev: VmnetDevice, fds: LoopFds, cmd_rx: Receiver<NetCmd>, cfg: LoopCf
     loop {
         if !crate::RUNNING.load(std::sync::atomic::Ordering::SeqCst) {
             log::info!("netloop shutting down");
+            // This pass returns without reaching the per-pass flush below;
+            // land the shutdown line now, main may already be at its tail.
+            crate::logging::flush_if_installed();
             return;
         }
         // poll timeout from poll_delay: max poll_max (None = uncapped,
@@ -533,5 +546,10 @@ fn run(mut dev: VmnetDevice, fds: LoopFds, cmd_rx: Receiver<NetCmd>, cfg: LoopCf
             log::error!("vmnet tx failed: {e}");
             return;
         }
+        // Bounded staleness for staged INFO lines: the age trigger only
+        // fires on the next write_line, and a quiet healthy network logs
+        // nothing, so boot's ONLINE could sit in memory for hours. One
+        // flush per pass caps it at a poll interval. No-op before init.
+        crate::logging::flush_if_installed();
     }
 }
