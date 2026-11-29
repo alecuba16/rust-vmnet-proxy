@@ -230,6 +230,21 @@ fn main() {
 
     legs.shutdown();
     socks_handle.join().ok();
+    // The netloop parks in poll up to its timeout on an idle network;
+    // without a nudge its shutdown line raced the process exit. Wake it
+    // and wait for the waiter thread (which joins it) to report the exit:
+    // the loop logs and flushes before returning, so netloop_done == the
+    // line is on disk.
+    net.api.wake();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while !netloop_done.load(Ordering::SeqCst) {
+        if std::time::Instant::now() >= deadline {
+            log::warn!("netloop did not exit within 2s of shutdown");
+            break;
+        }
+        net.api.wake();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
     // The sink stages INFO lines; the netloop's per-pass flush is gone by
     // now, so push the shutdown tail ("netloop shutting down", "stopped")
     // to disk before exit. Without it the last lines of every graceful

@@ -102,6 +102,16 @@ impl NetApi {
         self.send(NetCmd::Resolve { name, resp });
     }
 
+    /// Nudge the poll park so the loop rechecks RUNNING. The pipe buffers
+    /// the byte when no poll is waiting. Used at shutdown so the netloop's
+    /// exit line lands before the process goes away.
+    pub fn wake(&self) {
+        let byte = [1u8];
+        unsafe {
+            let _ = libc::write(self.wake_w, byte.as_ptr() as *const libc::c_void, 1);
+        }
+    }
+
     /// Handle given to a relay forward thread for one LAN connection.
     /// Same wake discipline as SOCKS client handles.
     pub fn relay_handle(&self, conn_id: u64) -> crate::cmds::ConnHandle {
