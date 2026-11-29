@@ -16,7 +16,10 @@ pub const CONNECT_TIMEOUT: SmolDuration = SmolDuration::from_secs(10);
 /// covers ~600 Mbps up to ~27 ms RTT (BDP) before the netloop thread
 /// itself becomes the limit.
 const SOCK_RX_BUF: usize = 2 * 1024 * 1024;
-const SOCK_TX_BUF: usize = 512 * 1024;
+/// smoltcp caps in-flight tx at the tx buffer size: 512 KiB on a ~50 ms
+/// RTT tops out near 80 Mbps upload regardless of the pipe. 2 MiB matches
+/// the rx side and covers ~300 Mbps at 50 ms, the same BDP math as rx.
+const SOCK_TX_BUF: usize = 2 * 1024 * 1024;
 const PUMP_CHUNK: usize = 64 * 1024;
 
 /// Graceful close may strand the conn when the remote path is wedged: the
