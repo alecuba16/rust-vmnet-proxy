@@ -1,6 +1,7 @@
 use std::fs;
 use std::io;
 use std::io::{Read, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -144,6 +145,9 @@ fn copy_current_exe(dst: &Path) -> io::Result<()> {
             .open(dst)?;
         f.write_all(&bytes)?;
         f.sync_all()?;
+        // writing through OpenOptions keeps the inode but never widens
+        // perms: launchd then fails with EX_CONFIG on a 0644 binary
+        fs::set_permissions(dst, fs::Permissions::from_mode(0o755))?;
     } else {
         if let Some(parent) = dst.parent() {
             fs::create_dir_all(parent)?;
