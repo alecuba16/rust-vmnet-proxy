@@ -31,19 +31,23 @@ fn persist(lease_path: Option<&Path>, ip: Ipv4Address) {
     let _ = fs::write(path, format!("{ip}\n"));
 }
 
-/// Rebuild the iface address list around the current lease or seed. The
-/// unspecified /0 entry exists so the DHCP socket can send from 0.0.0.0.
+/// Rebuild the iface address list around the current lease or seed.
+/// While a lease is held it is the only entry. With no lease (Discovering)
+/// the list carries 0.0.0.0/0 so the DHCP socket can send from 0.0.0.0, plus
+/// the persisted seed at /32 so unicast OFFERs to it are receivable.
+/// smoltcp's source selection falls back to the first address when no
+/// subnet matches, so 0.0.0.0/0 must never sit first once a real lease owns
+/// the list, or every WAN packet leaves with source 0.0.0.0.
 fn install_addrs(state: &mut NetState, lease: Option<Ipv4Cidr>) {
     state.iface.update_ip_addrs(|list| {
         list.clear();
+        if let Some(cidr) = lease {
+            let _ = list.push(IpCidr::Ipv4(cidr));
+            return;
+        }
         let _ = list.push(IpCidr::new(IpAddress::Ipv4(Ipv4Address::UNSPECIFIED), 0));
-        let keep = lease.map(IpCidr::Ipv4).or_else(|| {
-            state
-                .seeded_addr
-                .map(|ip| IpCidr::new(IpAddress::Ipv4(ip), 32))
-        });
-        if let Some(cidr) = keep {
-            let _ = list.push(cidr);
+        if let Some(ip) = state.seeded_addr {
+            let _ = list.push(IpCidr::new(IpAddress::Ipv4(ip), 32));
         }
     });
 }
@@ -177,14 +181,27 @@ mod tests {
         install_addrs(&mut state, None);
         assert_eq!(state.iface.ip_addrs(), &[unspecified]);
 
-        let cidr = Ipv4Cidr::new(Ipv4Address::new(10, 1, 2, 3), 24);
-        install_addrs(&mut state, Some(cidr));
-        assert_eq!(state.iface.ip_addrs(), &[unspecified, IpCidr::Ipv4(cidr)]);
+        // seed present: discovering keeps /0 + seed /32 so unicast OFFERs
+        // to the old address are still receivable
+        state.seeded_addr = Some(Ipv4Address::new(10, 1, 2, 3));
+        install_addrs(&mut state, None);
+        assert_eq!(
+            state.iface.ip_addrs(),
+            &[
+                unspecified,
+                IpCidr::new(IpAddress::Ipv4(Ipv4Address::new(10, 1, 2, 3)), 32)
+            ]
+        );
 
-        // lease lost -> seed must survive so rediscovery still receives
-        // unicast replies for the old address. The Configured arm records
-        // the seed alongside the lease, so Deconfigured falls back to it.
-        state.seeded_addr = Some(cidr.address());
+        // lease held: it must be the ONLY entry. smoltcp falls back to the
+        // first address for off-subnet destinations, so a leading 0.0.0.0/0
+        // would source every WAN packet as 0.0.0.0 (observed as total DNS
+        // and TCP failure after a lease landed)
+        let cidr = Ipv4Cidr::new(Ipv4Address::new(192, 168, 1, 4), 24);
+        install_addrs(&mut state, Some(cidr));
+        assert_eq!(state.iface.ip_addrs(), &[IpCidr::Ipv4(cidr)]);
+
+        // lease lost: back to /0 + seed for rediscovery
         install_addrs(&mut state, None);
         assert_eq!(
             state.iface.ip_addrs(),
