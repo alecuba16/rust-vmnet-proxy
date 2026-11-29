@@ -9,6 +9,11 @@ use crate::config::Logging;
 
 pub const LOG_FILE: &str = "rust-vmnet-proxy.log";
 
+/// Set by init() when the global logger installed. flush_if_installed()
+/// reads it so quiet-path callers (netloop pass, process exit) can no-op
+/// cheaply before init or in tests where no logger exists.
+static INSTALLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Staged lines are flushed when the buffer reaches this size.
 const FLUSH_BYTES: usize = 8 * 1024;
 /// Staged lines are flushed when the oldest has waited this long.
@@ -258,9 +263,19 @@ pub fn init(logging: &Logging) -> bool {
     match log::set_boxed_logger(Box::new(logger)) {
         Ok(()) => {
             log::set_max_level(level);
+            INSTALLED.store(true, std::sync::atomic::Ordering::SeqCst);
             true
         }
         Err(_) => false,
+    }
+}
+
+/// Push staged lines to disk without installing anything: a no-op before
+/// init() or when no logger took the slot (unit tests). After init, a plain
+/// log::logger().flush() would panic if the crate never installed one.
+pub fn flush_if_installed() {
+    if INSTALLED.load(std::sync::atomic::Ordering::SeqCst) {
+        log::logger().flush();
     }
 }
 

@@ -230,5 +230,11 @@ fn main() {
 
     legs.shutdown();
     socks_handle.join().ok();
+    // The sink stages INFO lines; the netloop's per-pass flush is gone by
+    // now, so push the shutdown tail ("netloop shutting down", "stopped")
+    // to disk before exit. Without it the last lines of every graceful
+    // stop were silently lost.
+    logging::flush_if_installed();
     log::info!("rust-vmnet-proxy stopped");
+    logging::flush_if_installed();
 }

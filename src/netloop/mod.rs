@@ -368,6 +368,9 @@ fn run(mut dev: VmnetDevice, fds: LoopFds, cmd_rx: Receiver<NetCmd>, cfg: LoopCf
     loop {
         if !crate::RUNNING.load(std::sync::atomic::Ordering::SeqCst) {
             log::info!("netloop shutting down");
+            // This pass returns without reaching the per-pass flush below;
+            // land the shutdown line now, main may already be at its tail.
+            crate::logging::flush_if_installed();
             return;
         }
         // poll timeout from poll_delay: max poll_max (None = uncapped,
@@ -533,5 +536,10 @@ fn run(mut dev: VmnetDevice, fds: LoopFds, cmd_rx: Receiver<NetCmd>, cfg: LoopCf
             log::error!("vmnet tx failed: {e}");
             return;
         }
+        // Bounded staleness for staged INFO lines: the age trigger only
+        // fires on the next write_line, and a quiet healthy network logs
+        // nothing, so boot's ONLINE could sit in memory for hours. One
+        // flush per pass caps it at a poll interval. No-op before init.
+        crate::logging::flush_if_installed();
     }
 }
