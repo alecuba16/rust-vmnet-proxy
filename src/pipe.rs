@@ -53,7 +53,7 @@ impl Ring {
         let first = (PIPE_CAP - tail).min(n);
         self.buf[tail..tail + first].copy_from_slice(&data[..first]);
         if n > first {
-            self.buf[..n - first].copy_from_slice(&data[first..]);
+            self.buf[..n - first].copy_from_slice(&data[first..n]);
         }
         self.len += n;
         n
@@ -413,6 +413,21 @@ mod tests {
         assert_eq!(out.len(), 300);
         assert_eq!(&out[..150], &a[..]);
         assert_eq!(&out[150..], &b[..]);
+    }
+
+    #[test]
+    fn try_push_wrapping_excess_copies_only_accepted() {
+        // regression for a production panic: a wrapping push with more data
+        // than free room copied the whole tail into an n-first destination.
+        let p = Pipe::new();
+        let warm = vec![0u8; PIPE_CAP - 200];
+        assert!(p.push(&warm));
+        // front=100, len=PIPE_CAP-300, room=300, next tail=PIPE_CAP-200
+        p.take(100);
+        let payload: Vec<u8> = (7u8..=250u8).cycle().take(500).collect();
+        assert_eq!(p.try_push(&payload), 300);
+        let out = p.take(PIPE_CAP);
+        assert_eq!(&out[PIPE_CAP - 300..], &payload[..300]);
     }
 
     #[test]
