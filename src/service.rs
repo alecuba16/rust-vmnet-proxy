@@ -23,6 +23,10 @@ pub fn log_dir() -> PathBuf {
     home().join("Library/Logs/rust-vmnet-proxy")
 }
 
+pub fn lease_file() -> PathBuf {
+    home().join(".local/state/rust-vmnet-proxy/last-lease")
+}
+
 /// Whether the rust-vmnet-proxy brew formula is installed. With brew, service
 /// verbs delegate to `brew services` (brew owns its own plist/label);
 /// without it, the private LaunchAgent layout below is used.
@@ -215,12 +219,30 @@ fn write_agent(verb: &str) -> io::Result<()> {
     println!("{verb}: writing plist {}", plist.display());
     fs::write(&plist, xml)?;
 
+    // launchd needs a beat between bootout teardown and the fresh bootstrap,
+    // and bootstrap can still race the previous bootout. Retry a few times
+    // so an update never ends with the service down.
     println!("{verb}: bootstrap gui/{}", uid());
-    launchctl_quiet(&[
-        "bootstrap",
-        &format!("gui/{}", uid()),
-        &plist.display().to_string(),
-    ]);
+    let mut bootstrapped = false;
+    for attempt in 0..5 {
+        if Command::new("launchctl")
+            .args([
+                "bootstrap",
+                &format!("gui/{}", uid()),
+                &plist.display().to_string(),
+            ])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+        {
+            bootstrapped = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500 * (attempt + 1)));
+    }
+    if !bootstrapped {
+        return Err(io::Error::other("bootstrap failed after retries"));
+    }
     println!("{verb}: kickstart -k {service}");
     launchctl(&["kickstart", "-k", &service])?;
     println!("{verb}: done");
