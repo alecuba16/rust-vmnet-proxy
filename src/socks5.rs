@@ -8,7 +8,9 @@ use crate::cmds::ConnectResult;
 use crate::netloop::NetApi;
 use crate::pipe::Deadline;
 
-const RESOLVE_TIMEOUT: Duration = Duration::from_secs(10);
+// Cap for one name resolution as seen by the SOCKS client. Deliberately
+// above the netloop DNS_TIMEOUT so a late answer still wins over giving up.
+const RESOLVE_TIMEOUT: Duration = Duration::from_secs(35);
 const SPLICE_CHUNK: usize = 64 * 1024;
 
 /// Loop timing knobs for the listener and splice threads (from power_mode).

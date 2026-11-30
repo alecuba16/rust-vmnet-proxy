@@ -6,11 +6,19 @@ use smoltcp::wire::{DnsQueryType, IpAddress};
 
 use crate::netloop::state::{DnsPending, NetState};
 
-pub const DNS_TIMEOUT: SmolDuration = SmolDuration::from_secs(5);
+pub const DNS_TIMEOUT: SmolDuration = SmolDuration::from_secs(30);
+
+// Why 30s and not 5s: smoltcp retransmits a query at 1s/3s/7s/15s and only
+// marks it Failed after the server list is exhausted (10s per server). The
+// old 5s deadline cancelled healthy queries mid-ladder, so any short bridge
+// blackout (the router stops answering for 10-20s, seen repeatedly on this
+// LAN) turned into an immediate "DNS resolve failed" for every CONNECT that
+// landed inside it. 30s lets a recovering path answer late instead of the
+// proxy giving up first. The SOCKS client side still caps at RESOLVE_TIMEOUT.
 
 /// Start an A-record query for `name`. Fails immediately when no dns socket
 /// exists (offline) or the reply channel is dead; otherwise stores the query
-/// with a 5s deadline for `service` to resolve.
+/// with a DNS_TIMEOUT deadline for `service` to resolve.
 pub fn start(
     state: &mut NetState,
     name: String,
