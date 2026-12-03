@@ -1,6 +1,6 @@
 [package]
 name = "rust-vmnet-proxy"
-version = "0.2.16"
+version = "0.2.17"
 edition = "2021"
 description = "Rootless macOS proxy: direct SOCKS5 via bridged socket_vmnet plus supervised SSH tunnels"
 license = "MIT"
