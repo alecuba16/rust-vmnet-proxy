@@ -620,14 +620,14 @@ mod tests {
             }
             seen
         });
-        let (wake_r, wake_w) = {
-            let mut fds = [0i32; 2];
-            unsafe {
-                assert_eq!(libc::pipe(fds.as_mut_ptr()), 0);
-            }
-            (fds[0], fds[1])
-        };
-        let api = crate::netloop::NetApi::new_for_test(tx, wake_w);
+        let mut fds = [0i32; 2];
+        unsafe {
+            assert_eq!(libc::pipe(fds.as_mut_ptr()), 0);
+        }
+        // fds[0] (wake read end) stays open in scope for the whole test,
+        // same as the other fake-netloop tests; an i32 never closes the fd
+        // on drop, so no explicit leak is needed.
+        let api = crate::netloop::NetApi::new_for_test(tx, fds[1]);
         let (mut c, s) = pair();
         let t = thread::spawn({
             let api = api.clone();
@@ -677,7 +677,6 @@ mod tests {
             connect_remote,
             Some("192.168.1.2:80".parse::<SocketAddr>().unwrap())
         );
-        std::mem::forget(wake_r);
     }
 
     #[test]
