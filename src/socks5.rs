@@ -8,7 +8,9 @@ use crate::cmds::ConnectResult;
 use crate::netloop::NetApi;
 use crate::pipe::Deadline;
 
-const RESOLVE_TIMEOUT: Duration = Duration::from_secs(10);
+// Cap for one name resolution as seen by the SOCKS client. Deliberately
+// above the netloop DNS_TIMEOUT so a late answer still wins over giving up.
+const RESOLVE_TIMEOUT: Duration = Duration::from_secs(35);
 const SPLICE_CHUNK: usize = 64 * 1024;
 /// Base park between accept retries while fds are exhausted (EMFILE/ENFILE);
 /// scales linearly up to 10x.
@@ -217,11 +219,20 @@ fn handle_client(mut client: TcpStream, api: NetApi, tuning: SocksTuning) {
     };
 
     // Log label: the domain name, or the literal IP when the client sent an
-    // address instead of a hostname.
+    // address instead of a hostname. ATYP=3 carries bytes as-is: some clients
+    // put an IP literal there instead of ATYP=1, and handing "192.168.1.2"
+    // to DNS fails. Parse it as an address first; only a real name reaches
+    // the resolver.
     let ip_literal = ip;
     let ip = match ip {
         Some(ip) => Some(ip),
-        None => resolve(&api, &name),
+        None => {
+            if let Ok(addr) = name.parse::<IpAddr>() {
+                Some(addr)
+            } else {
+                resolve(&api, &name)
+            }
+        }
     };
     let host_label = if name.is_empty() {
         ip_literal.map_or_else(|| "unknown".to_string(), |ip| ip.to_string())
@@ -597,6 +608,91 @@ mod tests {
         drop(c);
         t.join().unwrap();
         drop(fake);
+    }
+
+    #[test]
+    fn handle_client_ip_string_domain_connects_without_dns() {
+        // ATYP=3 carrying an IP literal: must connect to the parsed address,
+        // not hand "192.168.1.2" to the resolver. The netloop side is a
+        // recording fake: Resolve gets None (so a DNS round trip would fail
+        // the reply assertion), Connect gets Ok. After the handshake every
+        // recorded command is checked: no Resolve may have crossed, and the
+        // one Connect must carry the parsed 192.168.1.2:80.
+        let (tx, rx) = channel::<crate::cmds::NetCmd>();
+        let t_net = thread::spawn(move || {
+            let mut seen: Vec<crate::cmds::NetCmd> = Vec::new();
+            for cmd in rx {
+                if let crate::cmds::NetCmd::Connect { resp, pipes, .. } = &cmd {
+                    // fake netloop: accept, then close both pipes so the
+                    // splice loop exits immediately (no remote to FIN)
+                    let _ = resp.send(ConnectResult::Ok);
+                    pipes.rx.close();
+                    pipes.tx.close();
+                }
+                if let crate::cmds::NetCmd::Resolve { resp, .. } = &cmd {
+                    let _ = resp.send(None);
+                }
+                seen.push(cmd);
+            }
+            seen
+        });
+        let mut fds = [0i32; 2];
+        unsafe {
+            assert_eq!(libc::pipe(fds.as_mut_ptr()), 0);
+        }
+        // fds[0] (wake read end) stays open in scope for the whole test,
+        // same as the other fake-netloop tests; an i32 never closes the fd
+        // on drop, so no explicit leak is needed.
+        let api = crate::netloop::NetApi::new_for_test(tx, fds[1]);
+        let (mut c, s) = pair();
+        let t = thread::spawn({
+            let api = api.clone();
+            move || {
+                handle_client(
+                    s,
+                    api,
+                    SocksTuning {
+                        accept_interval: Duration::from_millis(200),
+                        splice_timeout: Duration::from_millis(200),
+                        push_stall: Duration::from_millis(200),
+                    },
+                )
+            }
+        });
+        c.write_all(&[0x05, 0x01, 0x00]).unwrap();
+        let mut b = [0u8; 2];
+        c.read_exact(&mut b).unwrap();
+        // CONNECT by domain string holding an IP literal
+        let mut req = vec![0x05, 0x01, 0x00, 0x03, 11];
+        req.extend_from_slice(b"192.168.1.2");
+        req.extend_from_slice(&80u16.to_be_bytes());
+        c.write_all(&req).unwrap();
+        let mut rep = [0u8; 10];
+        c.read_exact(&mut rep).unwrap();
+        assert_eq!(rep[1], 0x00);
+        drop(c);
+        t.join().unwrap();
+        // unblock the recording loop and inspect what crossed
+        drop(api);
+        let seen = t_net.join().unwrap();
+        // Connect must be there with the parsed address; Resolve must not.
+        // (Close and empty-byte Write wake nudges also cross: normal.)
+        let mut connect_remote: Option<SocketAddr> = None;
+        for cmd in &seen {
+            match cmd {
+                crate::cmds::NetCmd::Connect { remote, .. } => {
+                    connect_remote = Some(*remote);
+                }
+                crate::cmds::NetCmd::Resolve { .. } => {
+                    panic!("IP literal in ATYP=3 must not reach the resolver");
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(
+            connect_remote,
+            Some("192.168.1.2:80".parse::<SocketAddr>().unwrap())
+        );
     }
 
     #[test]
