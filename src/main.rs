@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use rust_vmnet_proxy::setup_vmnet;
 use rust_vmnet_proxy::{config, legchain, logging, netloop, service, socks5, sshlegs};
-use rust_vmnet_proxy::{install_signal_handlers, RUNNING};
+use rust_vmnet_proxy::{install_signal_handlers, raise_fd_limit, RUNNING};
 
 fn print_usage() {
     println!(
@@ -143,6 +143,12 @@ fn main() {
     logging::init(&cfg.logging);
 
     install_signal_handlers();
+
+    // The proxy holds one socket + two pipes per active client; launchd's
+    // default 256 fd soft limit turned a connection burst into accept
+    // EMFILE. Raise toward the hard ceiling (plist also pins a floor).
+    let soft = raise_fd_limit();
+    log::info!("fd soft limit: {soft}");
 
     let mac = cfg.effective_mac();
     log::info!(

@@ -1,11 +1,15 @@
 use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::thread;
+use std::time::Duration;
 
 use crate::config::{HttpHeaders, LegSource};
 use crate::socks5::{read_greeting, read_request, send_reply, SocksHsError, SocksTuning};
 
 const SPLICE_CHUNK: usize = 16 * 1024;
+/// Base park between accept retries while fds are exhausted (EMFILE/ENFILE);
+/// scales linearly up to 10x. Same shape as socks5::serve.
+const EMFILE_BACKOFF: Duration = Duration::from_millis(250);
 /// First-request inspection window. A request whose headers don't end within
 /// this many bytes is passed through untouched.
 const HTTP_SNIFF_LIMIT: usize = 8192;
@@ -376,12 +380,16 @@ pub fn serve(
     tuning: SocksTuning,
 ) {
     let _ = listener.set_nonblocking(true);
+    // Same EMFILE/ENFILE backoff as socks5::serve: a transient fd burst
+    // must not permanently kill the chained leg listener.
+    let mut transient_failures: u32 = 0;
     loop {
         if !crate::RUNNING.load(std::sync::atomic::Ordering::SeqCst) {
             return;
         }
         match listener.accept() {
             Ok((client, peer)) => {
+                transient_failures = 0;
                 let _ = client.set_nonblocking(false);
                 thread::Builder::new()
                     .name(format!("leg-{listen}-client"))
@@ -392,6 +400,15 @@ pub fn serve(
             }
             Err(e) if e.kind() == ErrorKind::WouldBlock => {
                 crate::socks5::park_accept(&listener, tuning.accept_interval);
+            }
+            Err(e) if matches!(e.raw_os_error(), Some(libc::EMFILE) | Some(libc::ENFILE)) => {
+                transient_failures += 1;
+                if transient_failures == 1 {
+                    log::warn!(
+                        "leg {listen} accept hit fd exhaustion ({e}); backing off and retrying"
+                    );
+                }
+                crate::socks5::park_accept(&listener, EMFILE_BACKOFF * transient_failures.min(10));
             }
             Err(e) => {
                 log::error!("leg {listen} chained accept failed: {e}");
