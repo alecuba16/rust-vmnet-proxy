@@ -123,6 +123,10 @@ fn plist_xml(bin: &str, config_path: &str, stderr_file: &str) -> String {
         <key>RUST_LOG</key>
         <string>info</string>
     </dict>
+    <key>SoftLimitFiles</key>
+    <integer>10240</integer>
+    <key>HardLimitFiles</key>
+    <integer>10240</integer>
     <key>StandardOutPath</key>
     <string>{stderr_file}</string>
     <key>StandardErrorPath</key>

@@ -10,6 +10,9 @@ use crate::pipe::Deadline;
 
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(10);
 const SPLICE_CHUNK: usize = 64 * 1024;
+/// Base park between accept retries while fds are exhausted (EMFILE/ENFILE);
+/// scales linearly up to 10x.
+const EMFILE_BACKOFF: Duration = Duration::from_millis(250);
 
 /// Loop timing knobs for the listener and splice threads (from power_mode).
 #[derive(Debug, Clone)]
@@ -60,12 +63,18 @@ pub fn serve(listener: TcpListener, api: NetApi, tuning: SocksTuning) {
     // Non-blocking accept + flag polling: a blocking accept() would park
     // the thread forever and wedge shutdown (main joins this thread).
     let _ = listener.set_nonblocking(true);
+    // EMFILE/ENFILE backoff: transient fd exhaustion used to kill the
+    // accept loop and take the listener down for good while the process
+    // stayed "alive" for launchd. Park briefly instead; the pending
+    // connection is retried when fds free up (or the client gives up).
+    let mut transient_failures: u32 = 0;
     loop {
         if !crate::RUNNING.load(std::sync::atomic::Ordering::SeqCst) {
             return;
         }
         match listener.accept() {
             Ok((client, _)) => {
+                transient_failures = 0;
                 let _ = client.set_nonblocking(false);
                 let api = api.clone();
                 let t = tuning.clone();
@@ -75,6 +84,13 @@ pub fn serve(listener: TcpListener, api: NetApi, tuning: SocksTuning) {
             }
             Err(e) if e.kind() == ErrorKind::WouldBlock => {
                 park_accept(&listener, tuning.accept_interval);
+            }
+            Err(e) if matches!(e.raw_os_error(), Some(libc::EMFILE) | Some(libc::ENFILE)) => {
+                transient_failures += 1;
+                if transient_failures == 1 {
+                    log::warn!("socks5 accept hit fd exhaustion ({e}); backing off and retrying");
+                }
+                park_accept(&listener, EMFILE_BACKOFF * transient_failures.min(10));
             }
             Err(e) => {
                 log::error!("socks5 accept failed: {e}");
