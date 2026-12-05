@@ -269,10 +269,7 @@ mod tests {
         state.preferred_ip = Some(Ipv4Address::new(192, 168, 1, 4));
         rearm_preferred(&mut state);
         let sock = state.sockets.get_mut::<dhcpv4::Socket>(state.dhcp_handle);
-        assert!(matches!(
-            sock_debug_state(sock),
-            RebootArmed::Rebooting
-        ));
+        assert!(matches!(sock_debug_state(sock), RebootArmed::Rebooting));
     }
 
     #[test]
