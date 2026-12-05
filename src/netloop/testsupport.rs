@@ -51,6 +51,7 @@ pub fn test_state(online: bool) -> NetState<'static> {
         dns_servers: Vec::new(),
         seeded_addr: None,
         lease_path: None,
+        preferred_ip: None,
         cmd_rx,
         online,
         poll_max: None,

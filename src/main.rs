@@ -177,7 +177,13 @@ fn main() {
         );
     }
 
-    let net = match netloop::spawn(&cfg.vmnet_socket, mac, tuning, cfg.relays.clone()) {
+    let net = match netloop::spawn(
+        &cfg.vmnet_socket,
+        mac,
+        tuning,
+        cfg.relays.clone(),
+        cfg.dhcp_preferred_ip,
+    ) {
         Ok(n) => n,
         Err(e) => {
             eprintln!("netloop error: {e}");
