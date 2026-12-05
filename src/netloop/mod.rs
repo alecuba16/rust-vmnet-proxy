@@ -181,6 +181,14 @@ fn wake_pipe() -> std::io::Result<(i32, i32)> {
     Ok((fds[0], fds[1]))
 }
 
+/// Connect-retry tail of spawn_inner: production wants long patient
+/// retries, tests want one fast shot.
+struct BootRetry {
+    watchdog: WatchdogThresholds,
+    retry_sleep: std::time::Duration,
+    attempts: u32,
+}
+
 pub fn spawn(
     socket_path: &str,
     mac: [u8; 6],
@@ -194,9 +202,11 @@ pub fn spawn(
         tuning,
         relays,
         preferred_ip,
-        WatchdogThresholds::default(),
-        std::time::Duration::from_secs(2),
-        30,
+        BootRetry {
+            watchdog: WatchdogThresholds::default(),
+            retry_sleep: std::time::Duration::from_secs(2),
+            attempts: 30,
+        },
     )
 }
 
@@ -217,9 +227,11 @@ pub fn spawn_for_test(
         tuning,
         relays,
         None,
-        watchdog,
-        std::time::Duration::from_millis(50),
-        1,
+        BootRetry {
+            watchdog,
+            retry_sleep: std::time::Duration::from_millis(50),
+            attempts: 1,
+        },
     )
 }
 
@@ -229,10 +241,13 @@ fn spawn_inner(
     tuning: crate::config::Tuning,
     relays: Vec<crate::config::Relay>,
     preferred_ip: Option<Ipv4Address>,
-    watchdog: WatchdogThresholds,
-    retry_sleep: std::time::Duration,
-    attempts: u32,
+    boot: BootRetry,
 ) -> Result<NetLoop, String> {
+    let BootRetry {
+        watchdog,
+        retry_sleep,
+        attempts,
+    } = boot;
     // Boot race: the socket_vmnet daemon may still be starting when the
     // proxy launches (launchd starts both near-simultaneously). Bounded
     // retry; on final failure the caller exits nonzero and the service
