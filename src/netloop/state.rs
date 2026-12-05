@@ -117,6 +117,9 @@ pub struct NetState<'a> {
     /// Where the last lease persists. None = in-memory only (test loops
     /// must not write user state).
     pub lease_path: Option<std::path::PathBuf>,
+    /// Address the DHCP client re-REQUESTs (INIT-REBOOT) whenever it starts
+    /// from no lease, instead of broadcasting DISCOVER. None = stock smoltcp.
+    pub preferred_ip: Option<Ipv4Address>,
     pub cmd_rx: std::sync::mpsc::Receiver<NetCmd>,
     pub online: bool,
     /// Cap for the poll_delay() timeout. None = uncapped (battery mode).

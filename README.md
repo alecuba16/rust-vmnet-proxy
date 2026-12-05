@@ -103,6 +103,12 @@ Options:
 - `mac`: source MAC on the bridge. Default derives deterministically from
   the socket path so reboots do not churn the bridge forwarding table.
   Two clients on the same daemon need distinct MACs.
+- `dhcp_preferred_ip`: address the DHCP client re-claims with an
+  INIT-REBOOT REQUEST (RFC 2131) whenever it starts with no lease, instead
+  of a blind DISCOVER. For LANs where the router holds a static reservation
+  for the pinned `mac` and a second DHCP server answers broadcasts: the
+  reservation holder ACKs the REQUEST, so the wanted address sticks across
+  lease expiries and restarts. Unset keeps stock behavior.
 - `power_mode`: trade-off between battery and latency.
   - `battery` (default): idle wakes are minimal. The netloop sleeps until
     the vmnet socket or the wake pipe has data, timers uncapped. Splice

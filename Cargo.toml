@@ -6,7 +6,7 @@ description = "Rootless macOS proxy: direct SOCKS5 via bridged socket_vmnet plus
 license = "MIT"
 
 [dependencies]
-smoltcp = { version = "0.14", default-features = false, features = [
+smoltcp = { path = "vendor/smoltcp", version = "0.14", default-features = false, features = [
     "std",
     "medium-ethernet",
     "proto-ipv4",
@@ -37,7 +37,7 @@ default = []
 smoltcp-trace = ["smoltcp/log"]
 
 [dev-dependencies]
-smoltcp = { version = "0.14", default-features = false, features = [
+smoltcp = { path = "vendor/smoltcp", version = "0.14", default-features = false, features = [
     "std",
     "medium-ethernet",
     "proto-ipv4",

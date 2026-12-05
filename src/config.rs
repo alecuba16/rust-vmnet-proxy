@@ -1,4 +1,4 @@
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::time::Duration as StdDuration;
 
@@ -129,6 +129,7 @@ struct ConfigRaw {
     vmnet_socket: Option<String>,
     socks_listen: Option<String>,
     mac: Option<String>,
+    dhcp_preferred_ip: Option<String>,
     power_mode: Option<String>,
     logging: Option<LogConfig>,
     ssh_legs: Option<Vec<SshLegRaw>>,
@@ -258,6 +259,11 @@ pub struct Config {
     pub vmnet_socket: String,
     pub socks_listen: SocketAddr,
     pub mac: Option<[u8; 6]>,
+    /// Address the DHCP client reclaims with INIT-REBOOT (RFC 2131) whenever
+    /// it (re)starts from no lease. The router reservation for the pinned MAC
+    /// grants it; a rogue parallel DHCP server handing out pool addresses
+    /// loses the race for it.
+    pub dhcp_preferred_ip: Option<Ipv4Addr>,
     pub power_mode: PowerMode,
     pub logging: Logging,
     pub ssh_legs: Vec<SshLeg>,
@@ -272,6 +278,7 @@ impl Default for Config {
             vmnet_socket: "/private/var/run/lima/socket_vmnet.bridged".into(),
             socks_listen: "127.0.0.1:1080".parse().unwrap(),
             mac: None,
+            dhcp_preferred_ip: None,
             power_mode: PowerMode::default(),
             logging: Logging::default(),
             ssh_legs: Vec::new(),
@@ -361,6 +368,13 @@ impl Config {
             None => def.mac,
         };
         let vmnet_socket = raw.vmnet_socket.unwrap_or_else(|| def.vmnet_socket.clone());
+        let dhcp_preferred_ip = match raw.dhcp_preferred_ip.as_deref() {
+            Some(s) => Some(
+                s.parse()
+                    .map_err(|e| format!("bad dhcp_preferred_ip: {e}"))?,
+            ),
+            None => def.dhcp_preferred_ip,
+        };
         let power_mode = match raw.power_mode.as_deref() {
             Some(s) => PowerMode::parse(s)?,
             None => def.power_mode,
@@ -465,6 +479,7 @@ impl Config {
             vmnet_socket,
             socks_listen,
             mac,
+            dhcp_preferred_ip,
             power_mode,
             logging,
             ssh_legs,
@@ -700,6 +715,33 @@ mod tests {
             Config::load_with(Some(p.to_str().unwrap()), None, String::new())
                 .unwrap_err()
                 .contains("bad power_mode turbo")
+        );
+    }
+
+    #[test]
+    fn load_dhcp_preferred_ip() {
+        let p = write_cfg("dhcp_preferred_ip: 192.168.1.4\n");
+        let cfg = Config::load_with(Some(p.to_str().unwrap()), None, String::new()).unwrap();
+        assert_eq!(
+            cfg.dhcp_preferred_ip,
+            Some("192.168.1.4".parse::<std::net::Ipv4Addr>().unwrap())
+        );
+    }
+
+    #[test]
+    fn load_dhcp_preferred_ip_absent_is_none() {
+        let p = write_cfg("socks_listen: 127.0.0.1:1080\n");
+        let cfg = Config::load_with(Some(p.to_str().unwrap()), None, String::new()).unwrap();
+        assert_eq!(cfg.dhcp_preferred_ip, None);
+    }
+
+    #[test]
+    fn load_bad_dhcp_preferred_ip() {
+        let p = write_cfg("dhcp_preferred_ip: 300.1.2.3\n");
+        assert!(
+            Config::load_with(Some(p.to_str().unwrap()), None, String::new())
+                .unwrap_err()
+                .starts_with("bad dhcp_preferred_ip")
         );
     }
 

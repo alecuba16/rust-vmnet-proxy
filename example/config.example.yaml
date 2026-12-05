@@ -20,6 +20,15 @@ socks_listen: 127.0.0.1:1080
 # churn the bridge's forwarding table.
 # mac: "02:1a:2b:3c:4d:5e"
 
+# IPv4 address the DHCP client re-claims (INIT-REBOOT, RFC 2131) every time
+# it starts with no lease: at boot and after any lease loss it broadcasts
+# a DHCPREQUEST for this address instead of a blind DISCOVER. Meant for LANs
+# where the router holds a static reservation for the pinned `mac` above and
+# a second DHCP server answers broadcasts: the reservation holder ACKs the
+# REQUEST, the rogue server can only NAK (then discovery proceeds normally).
+# Unset keeps stock smoltcp behavior (always DISCOVER from no lease).
+# dhcp_preferred_ip: 192.168.1.4
+
 # Idle wakeup tuning. Data paths are event-driven either way.
 #   battery:     netloop sleeps until smoltcp timers need it, longer accept
 #                and splice polls (best for laptops)

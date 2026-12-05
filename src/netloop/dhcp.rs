@@ -126,11 +126,27 @@ pub fn service(state: &mut NetState) {
                 let _ = state.sockets.remove(h);
                 state.dns_handle = None;
             }
+            // Lease lost: re-REQUEST the wanted address instead of racing
+            // a blind broadcast DISCOVER against every answering server.
+            rearm_preferred(state);
         }
         None => {}
     }
     if let Some(router) = refresh {
         crate::netloop::watchdog::refresh_gateway(state, router);
+    }
+}
+
+/// Point the DHCP socket back at the configured wanted address, if any.
+/// Called from the Deconfigured arm (lease lost) and from run() at boot: any
+/// time the client must start from no lease, it INIT-REBOOT re-REQUESTs the
+/// reservation instead of racing a blind broadcast DISCOVER.
+pub(crate) fn rearm_preferred(state: &mut NetState) {
+    if let Some(ip) = state.preferred_ip {
+        state
+            .sockets
+            .get_mut::<dhcpv4::Socket>(state.dhcp_handle)
+            .set_preferred_ip(ip);
     }
 }
 
@@ -245,5 +261,59 @@ mod tests {
         persist(state.lease_path.as_deref(), ip);
         assert_eq!(load_persisted(state.lease_path.as_deref()), Some(ip));
         assert!(state.iface.ip_addrs().contains(&IpCidr::Ipv4(cidr)));
+    }
+
+    #[test]
+    fn rearm_preferred_moves_socket_to_rebooting() {
+        let mut state = test_state(false);
+        state.preferred_ip = Some(Ipv4Address::new(192, 168, 1, 4));
+        rearm_preferred(&mut state);
+        let sock = state.sockets.get_mut::<dhcpv4::Socket>(state.dhcp_handle);
+        assert!(matches!(
+            sock_debug_state(sock),
+            RebootArmed::Rebooting
+        ));
+    }
+
+    #[test]
+    fn rearm_without_preferred_keeps_discovering() {
+        let mut state = test_state(false);
+        state.preferred_ip = None;
+        rearm_preferred(&mut state);
+        let sock = state.sockets.get_mut::<dhcpv4::Socket>(state.dhcp_handle);
+        assert!(matches!(sock_debug_state(sock), RebootArmed::Discovering));
+    }
+
+    // smoltcp's ClientState is private; expose just enough for the tests to
+    // observe which of the two no-lease states the socket sits in.
+    enum RebootArmed {
+        Rebooting,
+        Discovering,
+    }
+
+    impl RebootArmed {
+        fn as_str(&self) -> &'static str {
+            match self {
+                RebootArmed::Rebooting => "Rebooting",
+                RebootArmed::Discovering => "Discovering",
+            }
+        }
+    }
+
+    impl std::fmt::Debug for RebootArmed {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(self.as_str())
+        }
+    }
+
+    fn sock_debug_state(sock: &dhcpv4::Socket) -> RebootArmed {
+        let s = format!("{sock:?}");
+        if s.contains("Rebooting") {
+            RebootArmed::Rebooting
+        } else if s.contains("Discovering") {
+            RebootArmed::Discovering
+        } else {
+            panic!("unexpected dhcp socket state: {s}");
+        }
     }
 }

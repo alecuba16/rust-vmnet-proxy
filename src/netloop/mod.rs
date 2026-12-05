@@ -186,12 +186,14 @@ pub fn spawn(
     mac: [u8; 6],
     tuning: crate::config::Tuning,
     relays: Vec<crate::config::Relay>,
+    preferred_ip: Option<Ipv4Address>,
 ) -> Result<NetLoop, String> {
     spawn_inner(
         socket_path,
         mac,
         tuning,
         relays,
+        preferred_ip,
         WatchdogThresholds::default(),
         std::time::Duration::from_secs(2),
         30,
@@ -214,6 +216,7 @@ pub fn spawn_for_test(
         mac,
         tuning,
         relays,
+        None,
         watchdog,
         std::time::Duration::from_millis(50),
         1,
@@ -225,6 +228,7 @@ fn spawn_inner(
     mac: [u8; 6],
     tuning: crate::config::Tuning,
     relays: Vec<crate::config::Relay>,
+    preferred_ip: Option<Ipv4Address>,
     watchdog: WatchdogThresholds,
     retry_sleep: std::time::Duration,
     attempts: u32,
@@ -274,6 +278,7 @@ fn spawn_inner(
                     watchdog,
                     liveness: loop_liveness,
                     lease_path: Some(crate::service::lease_file()),
+                    preferred_ip,
                 },
             )
         })
@@ -302,6 +307,9 @@ struct LoopCfg {
     /// None disables lease persistence (test loops must not write user
     /// state); production passes the service lease file path.
     lease_path: Option<std::path::PathBuf>,
+    /// Address to reclaim with INIT-REBOOT instead of blind DISCOVER at
+    /// startup and after every lease loss. None keeps stock behavior.
+    preferred_ip: Option<Ipv4Address>,
 }
 
 fn run(mut dev: VmnetDevice, fds: LoopFds, cmd_rx: Receiver<NetCmd>, cfg: LoopCfg) {
@@ -312,6 +320,7 @@ fn run(mut dev: VmnetDevice, fds: LoopFds, cmd_rx: Receiver<NetCmd>, cfg: LoopCf
         watchdog,
         liveness,
         lease_path,
+        preferred_ip,
     } = cfg;
     let mac = dev.mac();
     let if_cfg = IfaceConfig::new(HardwareAddress::Ethernet(EthernetAddress(mac)));
@@ -346,6 +355,7 @@ fn run(mut dev: VmnetDevice, fds: LoopFds, cmd_rx: Receiver<NetCmd>, cfg: LoopCf
         dns_servers: Vec::new(),
         seeded_addr,
         lease_path,
+        preferred_ip,
         cmd_rx,
         online: false,
         poll_max: tuning.poll_max,
@@ -369,6 +379,10 @@ fn run(mut dev: VmnetDevice, fds: LoopFds, cmd_rx: Receiver<NetCmd>, cfg: LoopCf
         watchdog,
         tx_stall: SmolDuration::from_secs(30),
     };
+
+    // With a wanted address, go straight for INIT-REBOOT re-REQUEST instead
+    // of a broadcast DISCOVER that races every answering server on the LAN.
+    dhcp::rearm_preferred(&mut state);
 
     if let Err(e) = relay::init(&mut state, &relays) {
         log::error!("{e}");
