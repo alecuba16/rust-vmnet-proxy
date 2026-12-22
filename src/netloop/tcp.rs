@@ -34,15 +34,19 @@ const CLOSE_TIMEOUT: SmolDuration = SmolDuration::from_secs(30);
 const RX_PIPE_HEADROOM: usize = 64 * 1024;
 
 /// Zero local port means smoltcp connect() rejects with Unaddressable, so
-/// outbound conns need an ephemeral port. Sequential wrap at IANA's dynamic
-/// range start; the netloop serializes all connects so no races.
+/// outbound conns need an ephemeral port. Sequential wrap across IANA's
+/// dynamic range [49152, 65535]; the netloop serializes all connects so no
+/// races. Clamping a plain u16 fetch_add (the old shape) pinned every port
+/// at EPHEMERAL_START once the counter wrapped: concurrent connects shared
+/// source port 49152 and colliding SYN-ACKs hit the wrong socket.
 const EPHEMERAL_START: u16 = 49152;
+const EPHEMERAL_END: u16 = u16::MAX;
 static NEXT_PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(EPHEMERAL_START);
 
 fn next_ephemeral_port() -> u16 {
-    NEXT_PORT
-        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        .max(EPHEMERAL_START)
+    let raw = NEXT_PORT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let span = EPHEMERAL_END - EPHEMERAL_START + 1;
+    EPHEMERAL_START + raw.wrapping_sub(EPHEMERAL_START) % span
 }
 
 /// Create a TCP socket for `remote` and register it as conn `id`, adopting
@@ -550,5 +554,31 @@ mod tests {
             matches!(refused, Some(ConnectResult::Refused)),
             "the owed reply must reach the caller, not a channel drop"
         );
+    }
+
+    #[test]
+    fn ephemeral_port_wraps_within_range() {
+        // Drive the shared counter across its u16 wrap: every port must stay
+        // inside the dynamic range and consecutive draws must differ, so two
+        // concurrent connects can never share a 4-tuple the way the old
+        // clamp-at-EPHEMERAL_START shape made them.
+        let span = u32::from(EPHEMERAL_END) - u32::from(EPHEMERAL_START) + 1;
+        let mut seen = std::collections::HashSet::new();
+        let mut prev = next_ephemeral_port();
+        assert!(prev >= EPHEMERAL_START);
+        seen.insert(prev);
+        for _ in 0..(span as usize * 2) {
+            let port = next_ephemeral_port();
+            assert!(
+                (EPHEMERAL_START..=EPHEMERAL_END).contains(&port),
+                "port {port} outside the dynamic range"
+            );
+            assert_ne!(port, prev, "consecutive connects reused source port {port}");
+            seen.insert(port);
+            prev = port;
+        }
+        // A full pass must cover the whole range: no port is starved by the
+        // modular mapping.
+        assert_eq!(seen.len(), span as usize);
     }
 }
