@@ -426,7 +426,14 @@ fn run(mut dev: VmnetDevice, fds: LoopFds, cmd_rx: Receiver<NetCmd>, cfg: LoopCf
         let mut pollfds = [
             libc::pollfd {
                 fd: fds.vmnet_fd,
-                events: libc::POLLIN,
+                // POLLOUT while tx is pending so a full daemon socket buffer
+                // wakes on readiness, not on the poll timeout floor.
+                events: libc::POLLIN
+                    | if state.dev.tx_pending() {
+                        libc::POLLOUT
+                    } else {
+                        0
+                    },
                 revents: 0,
             },
             libc::pollfd {

@@ -327,7 +327,8 @@ impl VmnetDevice {
         Ok(())
     }
 
-    #[allow(dead_code)] // exposed for future POLLOUT-based tx wakeup in the netloop
+    /// Frames or a partial message still waiting for the daemon socket. The
+    /// netloop watches POLLOUT while this is set.
     pub fn tx_pending(&self) -> bool {
         !self.tx_frames.is_empty() || !self.tx_residual.is_empty()
     }
@@ -587,5 +588,36 @@ mod tests {
         );
         assert_eq!(dev.rx_taken(), 0);
         assert_eq!(dev.rx_unicast(), 0);
+    }
+
+    #[test]
+    fn tx_pending_false_when_nothing_queued() {
+        // An idle device must not claim pending tx, or poll() returns
+        // POLLOUT forever and the loop spins.
+        let (dev, _peer) = test_dev();
+        assert!(!dev.tx_pending());
+    }
+
+    #[test]
+    fn tx_pending_true_until_daemon_drains() {
+        // A queued frame stays pending across the EAGAIN that used to park
+        // the loop on the poll timeout floor.
+        let (mut dev, _peer) = test_dev();
+        let frame = eth_frame([0x08, 0x00], &[0x45; 28]);
+        let token = dev.transmit(Instant::now()).expect("tx token");
+        token.consume(frame.len(), |buf| buf.copy_from_slice(&frame));
+        assert!(dev.tx_pending(), "queued frame is pending");
+    }
+
+    #[test]
+    fn tx_pending_clears_after_flush() {
+        // One small frame fits the send buffer, so the flush empties the queue.
+        let (mut dev, _peer) = test_dev();
+        let frame = eth_frame([0x08, 0x00], &[0x45; 28]);
+        let token = dev.transmit(Instant::now()).expect("tx token");
+        token.consume(frame.len(), |buf| buf.copy_from_slice(&frame));
+        assert!(dev.tx_pending());
+        dev.flush_tx().unwrap();
+        assert!(!dev.tx_pending(), "flushed frame is no longer pending");
     }
 }
