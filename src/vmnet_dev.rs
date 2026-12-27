@@ -327,10 +327,8 @@ impl VmnetDevice {
         Ok(())
     }
 
-    /// True while frames or a partial message are still waiting for the
-    /// daemon socket to accept them. The netloop watches POLLOUT on the
-    /// socket when this is set, so a full send buffer parks on readiness
-    /// instead of on the poll timeout floor.
+    /// Frames or a partial message still waiting for the daemon socket. The
+    /// netloop watches POLLOUT while this is set.
     pub fn tx_pending(&self) -> bool {
         !self.tx_frames.is_empty() || !self.tx_residual.is_empty()
     }
@@ -594,18 +592,16 @@ mod tests {
 
     #[test]
     fn tx_pending_false_when_nothing_queued() {
-        // The netloop asks this every pass to decide whether to watch
-        // POLLOUT. An idle device must not claim pending tx, or poll()
-        // returns POLLOUT forever and the loop spins.
+        // An idle device must not claim pending tx, or poll() returns
+        // POLLOUT forever and the loop spins.
         let (dev, _peer) = test_dev();
         assert!(!dev.tx_pending());
     }
 
     #[test]
     fn tx_pending_true_until_daemon_drains() {
-        // A frame handed to smoltcp stays pending until the daemon socket
-        // accepts it. The POLLOUT watch depends on this staying true across
-        // the EAGAIN that used to park the loop on the poll timeout floor.
+        // A queued frame stays pending across the EAGAIN that used to park
+        // the loop on the poll timeout floor.
         let (mut dev, _peer) = test_dev();
         let frame = eth_frame([0x08, 0x00], &[0x45; 28]);
         let token = dev.transmit(Instant::now()).expect("tx token");
@@ -615,9 +611,7 @@ mod tests {
 
     #[test]
     fn tx_pending_clears_after_flush() {
-        // Nothing reads the socket here, but a single small frame fits in
-        // the send buffer, so the flush empties the queue and the next pass
-        // stops watching POLLOUT.
+        // One small frame fits the send buffer, so the flush empties the queue.
         let (mut dev, _peer) = test_dev();
         let frame = eth_frame([0x08, 0x00], &[0x45; 28]);
         let token = dev.transmit(Instant::now()).expect("tx token");
