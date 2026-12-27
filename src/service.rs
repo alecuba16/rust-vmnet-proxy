@@ -27,6 +27,12 @@ pub fn lease_file() -> PathBuf {
     home().join(".local/state/rust-vmnet-proxy/last-lease")
 }
 
+/// A Cellar keg outlives the formula, so a stale keg plus a private
+/// LaunchAgent both grab the SOCKS port. The private plist wins.
+fn brew_owns_service(private_plist: bool, cellar: bool) -> bool {
+    cellar && !private_plist
+}
+
 /// Whether the rust-vmnet-proxy brew formula is installed. With brew, service
 /// verbs delegate to `brew services` (brew owns its own plist/label);
 /// without it, the private LaunchAgent layout below is used.
@@ -36,8 +42,9 @@ fn brew_formula_present() -> bool {
             return Path::new(&cellar).exists();
         }
     }
-    Path::new("/opt/homebrew/Cellar/rust-vmnet-proxy").exists()
-        || Path::new("/usr/local/Cellar/rust-vmnet-proxy").exists()
+    let cellar = Path::new("/opt/homebrew/Cellar/rust-vmnet-proxy").exists()
+        || Path::new("/usr/local/Cellar/rust-vmnet-proxy").exists();
+    brew_owns_service(plist_path().exists(), cellar)
 }
 
 fn brew_path() -> &'static str {
@@ -321,4 +328,27 @@ pub fn restart_macos() -> io::Result<()> {
     start_macos()?;
     println!("Restarted {LABEL}");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn private_plist_beats_a_stale_cellar_keg() {
+        // Live case: a 0.2.18 keg sat in the Cellar while the real service was
+        // the private LaunchAgent. brew services then restarted the keg, which
+        // crash-looped on the SOCKS port already held by the LaunchAgent.
+        assert!(!brew_owns_service(true, true));
+    }
+
+    #[test]
+    fn brew_owns_the_service_without_a_private_plist() {
+        assert!(brew_owns_service(false, true));
+    }
+
+    #[test]
+    fn no_cellar_means_the_private_launchagent_path() {
+        assert!(!brew_owns_service(false, false));
+    }
 }
